@@ -2,12 +2,12 @@
   "manifestVersion": 2,
   "id": "agent-handoff",
   "name": "Agent Handoff",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Switch between Antigravity, Codex, and DeepSeek mid-chat inside Orca with automatic context handoff, plus a 1-click sidebar panel and unified chat tab.",
   "icon": "icon.png",
   "cover": {
     "path": "cover.png",
-    "alt": "Agent Handoff plugin cover showing one-click context transfer between coding agents in Orca"
+    "alt": "Agent Handoff showing Codex and Antigravity models together inside Orca's native model picker"
   },
   "repository": "https://github.com/onderaktas54/agent-handoff",
   "license": "MIT",
