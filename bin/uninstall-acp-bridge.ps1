@@ -9,9 +9,10 @@ if (Test-Path $agyBak) {
   Remove-Item $agyBak -Force
   Write-Output "Restored original $agyCmd from backup."
 } else {
+  $agyExe = Join-Path $env:USERPROFILE ".local\bin\agy-standalone\agy.exe"
   $defaultShim = @"
 @echo off
-"C:\Users\Onder\.local\bin\agy-standalone\agy.exe" %*
+"$agyExe" %*
 "@
   Set-Content -Path $agyCmd -Value $defaultShim -Encoding ASCII
   Write-Output "Reset $agyCmd to default agy.exe shim."

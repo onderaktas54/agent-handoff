@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-handoff",
   "name": "Agent Handoff",
-  "version": "0.3.0",
-  "description": "T3-style unified multi-agent chat with seamless in-thread context handoff, plus 1-click sidebar handoffs between coding agents in Orca.",
+  "version": "0.3.1",
+  "description": "Switch between Antigravity, Codex, and DeepSeek mid-chat inside Orca with automatic context handoff, plus a 1-click sidebar panel and unified chat tab.",
   "icon": "icon.png",
   "cover": {
     "path": "cover.png",

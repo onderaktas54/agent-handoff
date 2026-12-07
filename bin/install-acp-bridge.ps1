@@ -14,13 +14,16 @@ if (-not (Test-Path $agyBak)) {
   Write-Output "Backed up original shim to $agyBak"
 }
 
+$agyExe = Join-Path $env:USERPROFILE ".local\bin\agy-standalone\agy.exe"
+$nodeExe = (Get-Command node -ErrorAction Stop).Source
+
 $shim = @"
 @echo off
-if "%~1"=="acp" (
-  node "$bridgeScript" %*
+if /I "%~1"=="acp" (
+  "$nodeExe" "$bridgeScript" %*
   exit /b %ERRORLEVEL%
 )
-"C:\Users\Onder\.local\bin\agy-standalone\agy.exe" %*
+"$agyExe" %*
 "@
 
 Set-Content -Path $agyCmd -Value $shim -Encoding ASCII
