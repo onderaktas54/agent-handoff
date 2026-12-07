@@ -654,9 +654,12 @@ async function boot(): Promise<void> {
   let liveProgress: ChatProgressEvent | null = null
   let draftText = ''
 
-  const persistDoc = (): void => {
+  const persistDoc = (flushNow = false): void => {
     if (docSession && !docSession.readOnly) {
       docSession.change(JSON.stringify(doc, null, 2))
+      if (flushNow) {
+        void docSession.flush().catch(() => {})
+      }
     }
   }
 
@@ -1089,12 +1092,12 @@ async function boot(): Promise<void> {
       tools: [],
       partialText: ''
     }
-    persistDoc()
+    persistDoc(true)
     renderAll()
 
     try {
-      const res = await orca.plugin.request(
-        'chat.send',
+      const started = await orca.plugin.request(
+        'chat.start',
         {
           chatId: doc.id,
           doc: docSnapshotForWorker,
@@ -1105,13 +1108,60 @@ async function boot(): Promise<void> {
           targetModelLabel,
           targetEffort
         },
-        { timeoutMs: 360_000 }
+        { timeoutMs: 60_000 }
       )
 
       const key = sessionKey(targetAgent, targetModel)
-      if (res.orcaSessionId) {
-        doc.sessions[key] = res.orcaSessionId
+      if (started.orcaSessionId) {
+        doc.sessions[key] = started.orcaSessionId
+        persistDoc(true)
       }
+
+      // Poll chat.poll every 1.2s until done (never hits Orca's 120s single-RPC timeout!)
+      let sawActivity = false
+      let finalReply = ''
+      let finalTools: UnifiedChatToolActivity[] = []
+      const pollDeadline = Date.now() + 15 * 60 * 1000 // up to 15 minutes for long coding turns
+
+      while (Date.now() < pollDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1200))
+        const polled = await orca.plugin.request(
+          'chat.poll',
+          {
+            orcaSessionId: started.orcaSessionId,
+            previousAssistantCount: started.previousAssistantCount,
+            sawActivity
+          },
+          { timeoutMs: 25_000 }
+        )
+
+        if (
+          polled.state === 'working' ||
+          polled.assistantCount > started.previousAssistantCount
+        ) {
+          sawActivity = true
+        }
+
+        liveProgress = {
+          chatId: doc.id,
+          state: polled.state,
+          agentName: targetAgentName,
+          modelLabel: targetModelLabel,
+          handedOff: started.handedOff,
+          ...(started.fromLabel ? { fromLabel: started.fromLabel } : {}),
+          ...(started.toLabel ? { toLabel: started.toLabel } : {}),
+          tools: polled.tools,
+          partialText: polled.assistantText
+        }
+        renderMessages()
+
+        if (polled.done) {
+          finalReply = polled.assistantText
+          finalTools = polled.tools
+          break
+        }
+      }
+
       doc.activeAgent = targetAgent
       doc.activeModel = targetModel
       doc.activeModelLabel = targetModelLabel
@@ -1120,16 +1170,16 @@ async function boot(): Promise<void> {
       doc.messages.push({
         id: `a_${Date.now()}`,
         role: 'assistant',
-        text: res.assistantText || '(No text output returned.)',
+        text: finalReply || '(No text output returned.)',
         createdAt: Date.now(),
         agent: targetAgent,
         agentName: targetAgentName,
         modelId: targetModel,
         modelLabel: targetModelLabel,
         effort: targetEffort,
-        tools: res.tools
+        tools: finalTools
       })
-      persistDoc()
+      persistDoc(true)
     } catch (err) {
       errorText = err instanceof Error ? err.message : 'Failed to run agent turn.'
     } finally {

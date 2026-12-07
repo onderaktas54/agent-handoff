@@ -204,6 +204,30 @@ export type SendUnifiedChatTurnOutput = {
   omittedTurns?: number
 }
 
+export type StartUnifiedChatTurnOutput = {
+  orcaSessionId: string
+  previousAssistantCount: number
+  handedOff: boolean
+  fromLabel?: string
+  toLabel?: string
+  includedTurns?: number
+  omittedTurns?: number
+}
+
+export type PollUnifiedChatTurnInput = {
+  orcaSessionId: string
+  previousAssistantCount: number
+  sawActivity?: boolean
+}
+
+export type PollUnifiedChatTurnOutput = {
+  done: boolean
+  state: string
+  assistantText: string
+  tools: UnifiedChatToolActivity[]
+  assistantCount: number
+}
+
 export type ChatProgressEvent = {
   chatId: string
   state: string
@@ -241,6 +265,8 @@ declare module 'orca' {
     }
     'chat.catalog': { input?: ChatCatalogInput; output: ChatCatalogOutput }
     'chat.create': { input?: CreateUnifiedChatInput; output: CreateUnifiedChatOutput }
+    'chat.start': { input: SendUnifiedChatTurnInput; output: StartUnifiedChatTurnOutput }
+    'chat.poll': { input: PollUnifiedChatTurnInput; output: PollUnifiedChatTurnOutput }
     'chat.send': { input: SendUnifiedChatTurnInput; output: SendUnifiedChatTurnOutput }
     'chat.listOrcaChats': { output: ListActiveOrcaChatsOutput }
   }

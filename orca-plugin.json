@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-handoff",
   "name": "Agent Handoff",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "T3-style unified multi-agent chat with seamless in-thread context handoff, plus 1-click sidebar handoffs between coding agents in Orca.",
   "icon": "icon.png",
   "cover": {

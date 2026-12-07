@@ -40,6 +40,8 @@ import type {
   NoteTemplate,
   PastSessionInfo,
   PluginSettings,
+  PollUnifiedChatTurnInput,
+  PollUnifiedChatTurnOutput,
   PreviewHandoffOutput,
   ResumeSessionInput,
   ResumeSessionOutput,
@@ -47,6 +49,7 @@ import type {
   SaveNoteTemplateOutput,
   SendUnifiedChatTurnInput,
   SendUnifiedChatTurnOutput,
+  StartUnifiedChatTurnOutput,
   TerminalCaptureStatus,
   WorkspaceSummary
 } from './protocol'
@@ -497,12 +500,16 @@ async function createUnifiedChat(
     readSettings(orca)
   ])
 
-  let workspaceId = input?.workspaceId || focused?.id || ''
-  let workspaceName = focused?.name || workspaceId
-  let workspacePath = focused?.path || null
-  let branch = focused?.branch || ''
+  const workspaceId = input?.workspaceId || focused?.id || ''
+  let workspaceName = workspaceId
+  let workspacePath: string | null = null
+  let branch = ''
 
-  if (!workspacePath && workspaceId) {
+  if (focused && focused.id === workspaceId) {
+    workspaceName = focused.name
+    workspacePath = focused.path
+    branch = focused.branch
+  } else if (workspaceId) {
     const resolved = await resolveWorkspaceForInput(orca, workspaceId)
     workspaceName = resolved.workspaceName
     workspacePath = resolved.workspacePath
@@ -610,10 +617,10 @@ async function createUnifiedChat(
   }
 }
 
-async function sendUnifiedChatTurn(
+async function startUnifiedChatTurn(
   orca: OrcaWorkerApi,
   input: SendUnifiedChatTurnInput
-): Promise<SendUnifiedChatTurnOutput> {
+): Promise<StartUnifiedChatTurnOutput> {
   const trimmedText = (input.text ?? '').trim()
   if (!trimmedText) {
     throw new Error('Message cannot be empty.')
@@ -637,31 +644,12 @@ async function sendUnifiedChatTurn(
     input.targetEffort
   )
 
-  const emitProgress = (
-    state: string,
-    tools: { name: string; state: string }[] = [],
-    partialText = ''
-  ): void => {
-    orca.panels.post('chat.progress', {
-      chatId: input.chatId,
-      state,
-      agentName: input.targetAgentName || agentLabel(input.targetAgent),
-      modelLabel: input.targetModelLabel,
-      handedOff,
-      ...(fromLabel ? { fromLabel } : {}),
-      toLabel,
-      tools,
-      partialText
-    })
-  }
-
   let orcaSessionId = ''
   let previousAssistantCount = 0
   let includedTurns: number | undefined
   let omittedTurns: number | undefined
 
   if (!handedOff && existingSessionId) {
-    emitProgress('sending')
     try {
       const before = await readOrcaChat(existingSessionId, 60)
       previousAssistantCount = extractLatestTurnFromEntries(before.entries ?? []).assistantCount
@@ -674,7 +662,6 @@ async function sendUnifiedChatTurn(
   }
 
   if (!orcaSessionId) {
-    emitProgress(handedOff ? 'handoff' : 'launching')
     let promptToSend = trimmedText
     const hasPriorTurns = doc.messages.some((m) => m.role === 'user' || m.role === 'assistant')
     if (hasPriorTurns) {
@@ -701,16 +688,6 @@ async function sendUnifiedChatTurn(
     previousAssistantCount = 0
   }
 
-  emitProgress('working')
-
-  const result = await pollChatUntilDone({
-    orcaSessionId,
-    previousAssistantCount,
-    onProgress: ({ state, tools, partialText }) => {
-      emitProgress(state, tools, partialText)
-    }
-  })
-
   if (handedOff && isAgentId(input.targetAgent)) {
     const record: HandoffRecord = {
       id: `ho_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -720,7 +697,8 @@ async function sendUnifiedChatTurn(
       branch: doc.branch,
       sourceAgent: doc.activeAgent,
       sourceTitle: doc.title,
-      sourceSessionId: doc.sessions?.[sessionKey(doc.activeAgent ?? '', doc.activeModel ?? '')] ?? null,
+      sourceSessionId:
+        doc.sessions?.[sessionKey(doc.activeAgent ?? '', doc.activeModel ?? '')] ?? null,
       targetAgent: input.targetAgent,
       template: 'continue',
       instruction: trimmedText.slice(0, 140),
@@ -734,15 +712,104 @@ async function sendUnifiedChatTurn(
   }
 
   return {
-    assistantText: result.assistantText,
-    tools: result.tools,
-    state: result.state,
     orcaSessionId,
+    previousAssistantCount,
     handedOff,
     ...(fromLabel ? { fromLabel } : {}),
     toLabel,
     ...(includedTurns !== undefined ? { includedTurns } : {}),
     ...(omittedTurns !== undefined ? { omittedTurns } : {})
+  }
+}
+
+async function pollUnifiedChatTurn(
+  input: PollUnifiedChatTurnInput
+): Promise<PollUnifiedChatTurnOutput> {
+  try {
+    const read = await readOrcaChat(input.orcaSessionId, 60)
+    const state = read.state ?? 'working'
+    const extracted = extractLatestTurnFromEntries(
+      read.entries ?? [],
+      input.previousAssistantCount
+    )
+    const hasNewReply =
+      extracted.assistantText.length > 0 &&
+      (extracted.assistantCount > input.previousAssistantCount ||
+        input.previousAssistantCount === 0)
+
+    if (state === 'done' && (hasNewReply || Boolean(input.sawActivity))) {
+      return {
+        done: true,
+        state,
+        assistantText: extracted.assistantText,
+        tools: extracted.tools,
+        assistantCount: extracted.assistantCount
+      }
+    }
+    if (state === 'waiting' || state === 'blocked') {
+      return {
+        done: true,
+        state,
+        assistantText:
+          extracted.assistantText ||
+          `Agent is currently **${state}** (may need interactive approval in its underlying Orca tab).`,
+        tools: extracted.tools,
+        assistantCount: extracted.assistantCount
+      }
+    }
+    return {
+      done: false,
+      state,
+      assistantText: extracted.assistantText,
+      tools: extracted.tools,
+      assistantCount: extracted.assistantCount
+    }
+  } catch {
+    // Transient read error while a fresh session initializes; keep polling.
+    return {
+      done: false,
+      state: 'starting',
+      assistantText: '',
+      tools: [],
+      assistantCount: input.previousAssistantCount
+    }
+  }
+}
+
+async function sendUnifiedChatTurn(
+  orca: OrcaWorkerApi,
+  input: SendUnifiedChatTurnInput
+): Promise<SendUnifiedChatTurnOutput> {
+  const started = await startUnifiedChatTurn(orca, input)
+  const result = await pollChatUntilDone({
+    orcaSessionId: started.orcaSessionId,
+    previousAssistantCount: started.previousAssistantCount,
+    maxWaitMs: 90_000,
+    onProgress: ({ state, tools, partialText }) => {
+      orca.panels.post('chat.progress', {
+        chatId: input.chatId,
+        state,
+        agentName: input.targetAgentName || agentLabel(input.targetAgent),
+        modelLabel: input.targetModelLabel,
+        handedOff: started.handedOff,
+        ...(started.fromLabel ? { fromLabel: started.fromLabel } : {}),
+        ...(started.toLabel ? { toLabel: started.toLabel } : {}),
+        tools,
+        partialText
+      })
+    }
+  })
+
+  return {
+    assistantText: result.assistantText,
+    tools: result.tools,
+    state: result.state,
+    orcaSessionId: started.orcaSessionId,
+    handedOff: started.handedOff,
+    ...(started.fromLabel ? { fromLabel: started.fromLabel } : {}),
+    ...(started.toLabel ? { toLabel: started.toLabel } : {}),
+    ...(started.includedTurns !== undefined ? { includedTurns: started.includedTurns } : {}),
+    ...(started.omittedTurns !== undefined ? { omittedTurns: started.omittedTurns } : {})
   }
 }
 
@@ -844,6 +911,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     'chat.create',
     async (input?: CreateUnifiedChatInput): Promise<CreateUnifiedChatOutput> =>
       createUnifiedChat(orca, input)
+  )
+
+  orca.panels.handle(
+    'chat.start',
+    async (input: SendUnifiedChatTurnInput): Promise<StartUnifiedChatTurnOutput> =>
+      startUnifiedChatTurn(orca, input)
+  )
+
+  orca.panels.handle(
+    'chat.poll',
+    async (input: PollUnifiedChatTurnInput): Promise<PollUnifiedChatTurnOutput> =>
+      pollUnifiedChatTurn(input)
   )
 
   orca.panels.handle(
