@@ -9,7 +9,7 @@
     "path": "cover.png",
     "alt": "Agent Handoff plugin cover showing one-click context transfer between coding agents in Orca"
   },
-  "repository": "https://github.com/OnderAktas/agent-handoff",
+  "repository": "https://github.com/onderaktas54/agent-handoff",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.259"

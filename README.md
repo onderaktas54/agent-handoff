@@ -24,19 +24,19 @@ Supports **9 coding agents**: **Antigravity (Gemini / Claude)**, **Claude Code**
 ### From GitHub (Orca CLI)
 
 ```bash
-orca plugin install https://github.com/OnderAktas/agent-handoff
+orca plugin install https://github.com/onderaktas54/agent-handoff
 ```
 
 Because Agent Handoff runs a `trusted-worker` to read workspace context and launch agents, Orca will display its requested capabilities and ask for explicit approval before enabling it:
 
 ```bash
-orca plugin enable OnderAktas.agent-handoff --approve
+orca plugin enable onderaktas54.agent-handoff --approve
 ```
 
 ### Local Development Load
 
 ```bash
-git clone https://github.com/OnderAktas/agent-handoff.git
+git clone https://github.com/onderaktas54/agent-handoff.git
 cd agent-handoff
 orca plugin dev load .
 ```
