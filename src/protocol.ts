@@ -1,4 +1,10 @@
-// Shared types and panel <-> worker RPC contract for Agent Handoff.
+// Shared types and panel/editor <-> worker RPC contract for Agent Handoff.
+import type {
+  UnifiedChatDocument,
+  UnifiedChatToolActivity,
+  UnifiedModelOption
+} from './chat-handoff'
+
 export type AgentId =
   | 'antigravity'
   | 'claude'
@@ -149,6 +155,77 @@ export type ResumeSessionOutput = {
   started: boolean
 }
 
+export type ChatCatalogInput = {
+  forceRefresh?: boolean
+}
+
+export type ChatCatalogOutput = {
+  models: UnifiedModelOption[]
+  fetchedAt: number
+}
+
+export type CreateUnifiedChatInput = {
+  workspaceId?: string
+  title?: string
+  importOrcaSessionId?: string
+  importAgent?: string
+  importTitle?: string
+}
+
+export type CreateUnifiedChatOutput = {
+  path: string
+  absolutePath: string
+  workspaceId: string
+  opened: boolean
+  importedCount: number
+}
+
+export type SendUnifiedChatTurnInput = {
+  chatId: string
+  doc: UnifiedChatDocument
+  text: string
+  targetAgent: string
+  targetAgentName: string
+  targetModel: string
+  targetModelLabel: string
+  targetEffort: string
+  threadFilePath?: string | null
+}
+
+export type SendUnifiedChatTurnOutput = {
+  assistantText: string
+  tools: UnifiedChatToolActivity[]
+  state: string
+  orcaSessionId: string
+  handedOff: boolean
+  fromLabel?: string
+  toLabel?: string
+  includedTurns?: number
+  omittedTurns?: number
+}
+
+export type ChatProgressEvent = {
+  chatId: string
+  state: string
+  agentName: string
+  modelLabel: string
+  handedOff: boolean
+  fromLabel?: string
+  toLabel?: string
+  tools: UnifiedChatToolActivity[]
+  partialText: string
+}
+
+export type ListActiveOrcaChatsOutput = {
+  chats: Array<{
+    orcaSessionId: string
+    agent: string
+    title: string
+    workspace: string
+    state: string
+  }>
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'handoff.snapshot': { output: HandoffSnapshot }
@@ -162,10 +239,15 @@ declare module 'orca' {
       input: DeleteNoteTemplateInput
       output: DeleteNoteTemplateOutput
     }
+    'chat.catalog': { input?: ChatCatalogInput; output: ChatCatalogOutput }
+    'chat.create': { input?: CreateUnifiedChatInput; output: CreateUnifiedChatOutput }
+    'chat.send': { input: SendUnifiedChatTurnInput; output: SendUnifiedChatTurnOutput }
+    'chat.listOrcaChats': { output: ListActiveOrcaChatsOutput }
   }
   interface PluginPanelEvents {
     'handoff.updated': { history: HandoffRecord[] }
     'handoff.noteTemplatesUpdated': { templates: NoteTemplate[] }
     'handoff.refresh': { reason: 'workspace' | 'agent' | 'settings' }
+    'chat.progress': ChatProgressEvent
   }
 }

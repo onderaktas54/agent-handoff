@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-handoff",
   "name": "Agent Handoff",
-  "version": "0.1.0",
-  "description": "Hand off conversations and workspace context between coding agents (Antigravity, Claude, Codex, DeepSeek Harness, Gemini, OpenCode, and more) in one click.",
+  "version": "0.2.0",
+  "description": "T3-style unified multi-agent chat with seamless in-thread context handoff, plus 1-click sidebar handoffs between coding agents in Orca.",
   "icon": "icon.png",
   "cover": {
     "path": "cover.png",
@@ -27,7 +27,22 @@
         "ui": "components"
       }
     ],
+    "customEditors": [
+      {
+        "id": "unified-chat",
+        "title": "Agent Handoff Chat",
+        "extensions": [
+          ".handoff-chat"
+        ],
+        "entry": "src/chat-editor.ts",
+        "frame": "isolated"
+      }
+    ],
     "commands": [
+      {
+        "id": "new-unified-chat",
+        "title": "Agent Handoff: New Unified Multi-Agent Chat"
+      },
       {
         "id": "quick-handoff",
         "title": "Agent Handoff: Quick Handoff to Default Agent"
@@ -38,6 +53,10 @@
       }
     ],
     "keybindings": [
+      {
+        "command": "new-unified-chat",
+        "key": "Mod+Shift+U"
+      },
       {
         "command": "quick-handoff",
         "key": "Mod+Shift+H"

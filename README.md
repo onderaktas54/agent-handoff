@@ -10,6 +10,7 @@ Supports **9 coding agents**: **Antigravity (Gemini / Claude)**, **Claude Code**
 
 ## Features
 
+- **T3-Style Unified Multi-Agent Chat (`Mod+Shift+U`)** — Open a full center-pane `.handoff-chat` tab and stay in **one continuous conversation** while switching between **Antigravity** (`Gemini 4 Neon`, `Claude Opus 5.5`, ...), **Codex** (`GPT-6.2-Astra`, `GPT-6.2-Sol`), **DeepSeek Harness**, **Claude Code**, and **OpenCode** mid-thread. Changing the model/provider shows a `⇄ Context handoff pending` banner and automatically packages a budgeted portable handoff (~16k token cap) to the new agent on your next message — using your existing Orca agent logins with zero extra API keys.
 - **1-Click Agent Handoff Sidebar Panel** — Choose any live agent, past session, or workspace-only context; select a target agent and handoff mode (*Continue Task*, *Code Review*, *Debug & Unblock*, *Plan Next Steps*); and launch with a structured Markdown brief.
 - **Live Prompt Preview** — Expand **Preview Handoff Brief** before launching to inspect the exact Markdown prompt, character count, and terminal capture status (including real captured terminal lines via `Refresh Preview`).
 - **Quick & Custom Note Templates** — Apply built-in instruction presets (*Finish & Verify Tests*, *Root-Cause Fix*, *Diff & Regression Review*, *Summarize & Plan Next*) or save, reuse, and delete your own custom handoff note templates in plugin storage.
@@ -71,6 +72,7 @@ orca plugin dev load . --approve
 
 | Command | Shortcut | Description |
 | --- | --- | --- |
+| `Agent Handoff: New Unified Multi-Agent Chat` | `Mod+Shift+U` | Opens a T3-style `.handoff-chat` tab in Orca's center pane where you can switch agents & models mid-conversation with automatic context handoff. |
 | `Agent Handoff: Quick Handoff to Default Agent` | `Mod+Shift+H` | Picks the active non-target agent (or recent session / workspace fallback) and launches your default target agent. |
 | `Agent Handoff: Resume Latest Agent Session` | — | Resumes the newest stopped (or latest) session for the focused workspace. |
 

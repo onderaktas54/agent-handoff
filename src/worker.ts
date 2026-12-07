@@ -1,15 +1,41 @@
-// Agent Handoff worker: gathers workspace/session context, launches target agents,
-// persists handoff history & custom note templates, and keeps the status bar & open panels in sync.
+// Agent Handoff worker: gathers workspace/session context, drives T3-style unified multi-agent
+// chats via Orca's agent CLI, launches target agents, persists handoff history & custom note
+// templates, and keeps the status bar & open panels in sync.
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { agentLabel, buildHandoffPrompt, isAgentId, isTemplateId } from './handoff'
+import {
+  buildPortableHandoffPrompt,
+  createEmptyChatDocument,
+  formatSelectionLabel,
+  needsContextHandoff,
+  sessionKey,
+  type UnifiedChatMessage,
+  type UnifiedModelOption
+} from './chat-handoff'
+import { AGENT_CATALOG, agentLabel, buildHandoffPrompt, isAgentId, isTemplateId } from './handoff'
+import {
+  extractLatestTurnFromEntries,
+  fetchUnifiedModelCatalog,
+  launchOrcaChatAgent,
+  listOrcaAgents,
+  pollChatUntilDone,
+  readOrcaChat,
+  sendOrcaChatMessage
+} from './orca-cli'
 import type {
   AgentId,
+  ChatCatalogInput,
+  ChatCatalogOutput,
+  CreateUnifiedChatInput,
+  CreateUnifiedChatOutput,
   DeleteNoteTemplateInput,
   DeleteNoteTemplateOutput,
   ExecuteHandoffInput,
   ExecuteHandoffOutput,
   HandoffRecord,
   HandoffSnapshot,
+  ListActiveOrcaChatsOutput,
   LiveAgentInfo,
   NoteTemplate,
   PastSessionInfo,
@@ -19,6 +45,8 @@ import type {
   ResumeSessionOutput,
   SaveNoteTemplateInput,
   SaveNoteTemplateOutput,
+  SendUnifiedChatTurnInput,
+  SendUnifiedChatTurnOutput,
   TerminalCaptureStatus,
   WorkspaceSummary
 } from './protocol'
@@ -29,6 +57,9 @@ const MAX_HISTORY = 25
 const MAX_NOTE_TEMPLATES = 30
 const MAX_TEMPLATE_NAME_LEN = 80
 const MAX_TEMPLATE_BODY_LEN = 2000
+const MODEL_CATALOG_TTL_MS = 5 * 60 * 1000
+
+let cachedCatalog: { models: UnifiedModelOption[]; fetchedAt: number } | null = null
 
 async function readSettings(orca: OrcaWorkerApi): Promise<PluginSettings> {
   const raw = await orca.settings.get()
@@ -425,6 +456,296 @@ async function executeHandoff(
   }
 }
 
+function fallbackCatalog(): UnifiedModelOption[] {
+  return AGENT_CATALOG.map((entry) => ({
+    agent: entry.id,
+    agentName: entry.shortLabel,
+    modelId: '',
+    modelLabel: entry.label,
+    efforts: [],
+    defaultEffort: '',
+    available: true
+  }))
+}
+
+async function getModelCatalog(forceRefresh = false): Promise<ChatCatalogOutput> {
+  if (
+    !forceRefresh &&
+    cachedCatalog &&
+    Date.now() - cachedCatalog.fetchedAt < MODEL_CATALOG_TTL_MS
+  ) {
+    return cachedCatalog
+  }
+  try {
+    const models = await fetchUnifiedModelCatalog()
+    if (models.length > 0) {
+      cachedCatalog = { models, fetchedAt: Date.now() }
+      return cachedCatalog
+    }
+  } catch {
+    // Fallback to static catalog when orca CLI is unavailable (e.g. offline test host).
+  }
+  return { models: fallbackCatalog(), fetchedAt: Date.now() }
+}
+
+async function createUnifiedChat(
+  orca: OrcaWorkerApi,
+  input?: CreateUnifiedChatInput
+): Promise<CreateUnifiedChatOutput> {
+  const [focused, settings] = await Promise.all([
+    resolveFocusedWorkspace(orca),
+    readSettings(orca)
+  ])
+
+  let workspaceId = input?.workspaceId || focused?.id || ''
+  let workspaceName = focused?.name || workspaceId
+  let workspacePath = focused?.path || null
+  let branch = focused?.branch || ''
+
+  if (!workspacePath && workspaceId) {
+    const resolved = await resolveWorkspaceForInput(orca, workspaceId)
+    workspaceName = resolved.workspaceName
+    workspacePath = resolved.workspacePath
+    branch = resolved.branch
+  }
+  if (!workspaceId || !workspacePath) {
+    throw new Error('Focus a local workspace in Orca before creating a Unified Multi-Agent Chat.')
+  }
+
+  const catalog = await getModelCatalog(false)
+  const preferred =
+    catalog.models.find((m) => m.agent === settings.defaultTargetAgent && m.available) ??
+    catalog.models.find((m) => m.available) ??
+    catalog.models[0]
+
+  let importedMessages: UnifiedChatMessage[] = []
+  let activeAgent: string | null = null
+  let activeModel: string | null = null
+  let activeModelLabel: string | null = null
+  const sessions: Record<string, string> = {}
+
+  if (input?.importOrcaSessionId) {
+    try {
+      const read = await readOrcaChat(input.importOrcaSessionId, 80)
+      const importedAgent = read.agent || input.importAgent || 'antigravity'
+      const importedAgentName = agentLabel(importedAgent)
+      const now = Date.now()
+      let idx = 0
+      for (const entry of read.entries ?? []) {
+        if (entry.kind === 'message' && (entry.role === 'user' || entry.role === 'assistant')) {
+          const text = (entry.text ?? '').trim()
+          if (!text) continue
+          importedMessages.push({
+            id: `imp_${now}_${idx++}`,
+            role: entry.role === 'user' ? 'user' : 'assistant',
+            text,
+            createdAt: now - (80 - idx) * 1000,
+            ...(entry.role === 'assistant'
+              ? { agent: importedAgent, agentName: importedAgentName, modelLabel: importedAgentName }
+              : {})
+          })
+        }
+      }
+      if (importedMessages.length > 0) {
+        activeAgent = importedAgent
+        activeModel = ''
+        activeModelLabel = importedAgentName
+        sessions[sessionKey(importedAgent, '')] = input.importOrcaSessionId
+      }
+    } catch {
+      // If import fails, still create a clean unified chat tab.
+    }
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const chatId = `uchat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  const dirRel = '.orca-handoff'
+  const fileName = `chat-${stamp}.handoff-chat`
+  const relPath = `${dirRel}/${fileName}`
+  const dirAbs = join(workspacePath, dirRel)
+  const absPath = join(dirAbs, fileName)
+
+  await mkdir(dirAbs, { recursive: true })
+  // Keep unified chat files out of git status automatically.
+  try {
+    await writeFile(join(dirAbs, '.gitignore'), '*\n', { flag: 'wx' })
+  } catch {
+    // .gitignore already exists
+  }
+
+  const doc = createEmptyChatDocument({
+    id: chatId,
+    title: input?.title || input?.importTitle || `Unified Chat · ${workspaceName}`,
+    workspaceId,
+    workspaceName,
+    workspacePath,
+    branch,
+    agent: preferred?.agent ?? settings.defaultTargetAgent,
+    modelId: preferred?.modelId ?? '',
+    modelLabel: preferred?.modelLabel ?? agentLabel(settings.defaultTargetAgent),
+    effort: preferred?.defaultEffort ?? '',
+    importedMessages,
+    activeAgent,
+    activeModel,
+    activeModelLabel,
+    sessions
+  })
+
+  await writeFile(absPath, JSON.stringify(doc, null, 2), 'utf8')
+
+  let opened = false
+  try {
+    const res = await orca.host.call('editor.open', { workspaceId, path: relPath })
+    opened = Boolean(res?.opened)
+  } catch {
+    opened = false
+  }
+
+  return {
+    path: relPath,
+    absolutePath: absPath,
+    workspaceId,
+    opened,
+    importedCount: importedMessages.length
+  }
+}
+
+async function sendUnifiedChatTurn(
+  orca: OrcaWorkerApi,
+  input: SendUnifiedChatTurnInput
+): Promise<SendUnifiedChatTurnOutput> {
+  const trimmedText = (input.text ?? '').trim()
+  if (!trimmedText) {
+    throw new Error('Message cannot be empty.')
+  }
+
+  const doc = input.doc
+  const targetKey = sessionKey(input.targetAgent, input.targetModel)
+  const existingSessionId = doc.sessions?.[targetKey]
+  const handedOff = needsContextHandoff(doc, input.targetAgent, input.targetModel)
+
+  const fromLabel = doc.activeAgent
+    ? formatSelectionLabel(
+        agentLabel(doc.activeAgent),
+        doc.activeModelLabel ?? undefined,
+        doc.activeEffort
+      )
+    : undefined
+  const toLabel = formatSelectionLabel(
+    input.targetAgentName || agentLabel(input.targetAgent),
+    input.targetModelLabel,
+    input.targetEffort
+  )
+
+  const emitProgress = (
+    state: string,
+    tools: { name: string; state: string }[] = [],
+    partialText = ''
+  ): void => {
+    orca.panels.post('chat.progress', {
+      chatId: input.chatId,
+      state,
+      agentName: input.targetAgentName || agentLabel(input.targetAgent),
+      modelLabel: input.targetModelLabel,
+      handedOff,
+      ...(fromLabel ? { fromLabel } : {}),
+      toLabel,
+      tools,
+      partialText
+    })
+  }
+
+  let orcaSessionId = ''
+  let previousAssistantCount = 0
+  let includedTurns: number | undefined
+  let omittedTurns: number | undefined
+
+  if (!handedOff && existingSessionId) {
+    emitProgress('sending')
+    try {
+      const before = await readOrcaChat(existingSessionId, 60)
+      previousAssistantCount = extractLatestTurnFromEntries(before.entries ?? []).assistantCount
+      await sendOrcaChatMessage(existingSessionId, trimmedText)
+      orcaSessionId = existingSessionId
+    } catch {
+      // Existing session may have closed; fall through to launching a fresh one with handoff context.
+      orcaSessionId = ''
+    }
+  }
+
+  if (!orcaSessionId) {
+    emitProgress(handedOff ? 'handoff' : 'launching')
+    let promptToSend = trimmedText
+    const hasPriorTurns = doc.messages.some((m) => m.role === 'user' || m.role === 'assistant')
+    if (hasPriorTurns) {
+      const built = buildPortableHandoffPrompt({
+        doc,
+        nextUserMessage: trimmedText,
+        fromLabel: fromLabel || 'Previous Agent',
+        toLabel,
+        threadFilePath: input.threadFilePath
+      })
+      promptToSend = built.prompt
+      includedTurns = built.includedTurns
+      omittedTurns = built.omittedTurns
+    }
+
+    const launched = await launchOrcaChatAgent({
+      workspacePath: doc.workspacePath,
+      agent: input.targetAgent,
+      modelId: input.targetModel,
+      effort: input.targetEffort,
+      prompt: promptToSend
+    })
+    orcaSessionId = launched.orcaSessionId
+    previousAssistantCount = 0
+  }
+
+  emitProgress('working')
+
+  const result = await pollChatUntilDone({
+    orcaSessionId,
+    previousAssistantCount,
+    onProgress: ({ state, tools, partialText }) => {
+      emitProgress(state, tools, partialText)
+    }
+  })
+
+  if (handedOff && isAgentId(input.targetAgent)) {
+    const record: HandoffRecord = {
+      id: `ho_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      createdAt: Date.now(),
+      workspaceId: doc.workspaceId,
+      workspaceName: doc.workspaceName,
+      branch: doc.branch,
+      sourceAgent: doc.activeAgent,
+      sourceTitle: doc.title,
+      sourceSessionId: doc.sessions?.[sessionKey(doc.activeAgent ?? '', doc.activeModel ?? '')] ?? null,
+      targetAgent: input.targetAgent,
+      template: 'continue',
+      instruction: trimmedText.slice(0, 140),
+      attachedTerminalLines: 0,
+      terminalStatus: 'no-source-terminal',
+      launchedTerminalId: ''
+    }
+    const history = [record, ...(await readHistory(orca))].slice(0, MAX_HISTORY)
+    await saveHistory(orca, history)
+    orca.panels.post('handoff.updated', { history })
+  }
+
+  return {
+    assistantText: result.assistantText,
+    tools: result.tools,
+    state: result.state,
+    orcaSessionId,
+    handedOff,
+    ...(fromLabel ? { fromLabel } : {}),
+    toLabel,
+    ...(includedTurns !== undefined ? { includedTurns } : {}),
+    ...(omittedTurns !== undefined ? { omittedTurns } : {})
+  }
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   void updateStatusBar(orca)
 
@@ -511,6 +832,48 @@ export default function activate(orca: OrcaWorkerApi): void {
     await saveHistory(orca, [])
     orca.panels.post('handoff.updated', { history: [] })
     return { ok: true as const }
+  })
+
+  orca.panels.handle(
+    'chat.catalog',
+    async (input?: ChatCatalogInput): Promise<ChatCatalogOutput> =>
+      getModelCatalog(Boolean(input?.forceRefresh))
+  )
+
+  orca.panels.handle(
+    'chat.create',
+    async (input?: CreateUnifiedChatInput): Promise<CreateUnifiedChatOutput> =>
+      createUnifiedChat(orca, input)
+  )
+
+  orca.panels.handle(
+    'chat.send',
+    async (input: SendUnifiedChatTurnInput): Promise<SendUnifiedChatTurnOutput> =>
+      sendUnifiedChatTurn(orca, input)
+  )
+
+  orca.panels.handle('chat.listOrcaChats', async (): Promise<ListActiveOrcaChatsOutput> => {
+    try {
+      const agents = await listOrcaAgents()
+      return {
+        chats: agents
+          .filter((a) => a.kind === 'chat')
+          .map((a) => ({
+            orcaSessionId: a.orcaSessionId,
+            agent: a.agent,
+            title: a.title || agentLabel(a.agent),
+            workspace: a.workspace || '',
+            state: a.state
+          }))
+      }
+    } catch {
+      return { chats: [] }
+    }
+  })
+
+  orca.commands.register('new-unified-chat', async () => {
+    const created = await createUnifiedChat(orca)
+    return `Opened Unified Multi-Agent Chat (${created.path}).`
   })
 
   orca.commands.register('quick-handoff', async () => {

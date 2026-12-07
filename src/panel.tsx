@@ -91,6 +91,7 @@ const previewLoading = atom<boolean>(false)
 const previewResult = atom<PreviewHandoffOutput | null>(null)
 const previewSignature = atom<string>('')
 const previewError = atom<string | null>(null)
+const openingUnifiedChat = atom<boolean>(false)
 
 function stateTone(state: LiveAgentInfo['state']): Tone {
   switch (state) {
@@ -307,6 +308,42 @@ function applyNoteTemplate(allTemplates: readonly NoteTemplate[], templateId: st
   set(templateNotice, { tone: 'accent', text: `Applied "${match.name}".` })
 }
 
+async function openUnifiedChat(importSession?: {
+  orcaSessionId?: string
+  agent?: string
+  title?: string
+}): Promise<void> {
+  const data = read(snapshot)
+  if (!data?.workspace || read(openingUnifiedChat)) return
+
+  set(openingUnifiedChat, true)
+  set(feedback, null)
+  try {
+    const res = await plugin.request('chat.create', {
+      workspaceId: data.workspace.id,
+      importOrcaSessionId: importSession?.orcaSessionId,
+      importAgent: importSession?.agent,
+      importTitle: importSession?.title
+    })
+    set(feedback, {
+      tone: 'success',
+      title: res.importedCount > 0 ? 'Imported into Unified Chat' : 'Unified Chat opened',
+      detail:
+        res.importedCount > 0
+          ? `Opened ${res.path} with ${res.importedCount} imported message${res.importedCount === 1 ? '' : 's'}. Switch models anytime in the bottom-right picker.`
+          : `Opened ${res.path} in the center pane. Switch between Antigravity, Codex, DeepSeek, and Claude in the same thread.`
+    })
+  } catch (err) {
+    set(feedback, {
+      tone: 'danger',
+      title: 'Could not open Unified Chat',
+      detail: err instanceof Error ? err.message : 'Failed to create unified chat tab.'
+    })
+  } finally {
+    set(openingUnifiedChat, false)
+  }
+}
+
 async function runHandoff(): Promise<void> {
   const data = read(snapshot)
   if (!data?.workspace || read(submitting)) return
@@ -498,6 +535,7 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
   const fetchedPreview = read(previewResult)
   const fetchedSig = read(previewSignature)
   const prevErr = read(previewError)
+  const isOpeningChat = read(openingUnifiedChat)
 
   const { options: srcOptions } = sourceOptions(data)
   const effectiveSource = resolveSource(data, sourceKey, target)
@@ -574,6 +612,24 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
           </Stack>
         </Callout>
       ) : null}
+
+      <Card
+        title="Unified Multi-Agent Chat (T3-Style)"
+        description="Stay in one conversation tab and switch between Antigravity, Codex, DeepSeek, and Claude mid-thread with automatic context handoff."
+      >
+        <Row gap="xs" wrap>
+          <Button
+            tone="accent"
+            icon="agent"
+            disabled={isOpeningChat || !data.workspace}
+            onPress={() => {
+              void openUnifiedChat()
+            }}
+          >
+            {isOpeningChat ? 'Opening…' : 'New Unified Chat (Mod+Shift+U)'}
+          </Button>
+        </Row>
+      </Card>
 
       <Card
         title="Transfer Context"
