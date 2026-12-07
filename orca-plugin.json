@@ -1,0 +1,161 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-handoff",
+  "name": "Agent Handoff",
+  "version": "0.1.0",
+  "description": "Hand off conversations and workspace context between coding agents (Antigravity, Claude, Codex, DeepSeek Harness, Gemini, OpenCode, and more) in one click.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "agent-handoff",
+        "title": "Agent Handoff",
+        "icon": "agent",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "quick-handoff",
+        "title": "Agent Handoff: Quick Handoff to Default Agent"
+      },
+      {
+        "id": "resume-latest",
+        "title": "Agent Handoff: Resume Latest Agent Session"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "quick-handoff",
+        "key": "Mod+Shift+H"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "handoff-status",
+        "text": "Handoff",
+        "icon": "agent",
+        "tone": "accent",
+        "tooltip": "Quick handoff to your default target agent (Mod+Shift+H)",
+        "command": "quick-handoff"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "defaultTargetAgent",
+        "title": "Default target agent",
+        "description": "Agent launched by Quick Handoff and pre-selected in the sidebar panel.",
+        "type": "string",
+        "default": "antigravity",
+        "enum": [
+          "antigravity",
+          "claude",
+          "codex",
+          "dsh",
+          "gemini",
+          "opencode",
+          "cursor",
+          "kiro",
+          "pi"
+        ],
+        "enumLabels": [
+          "Antigravity (Gemini / Claude)",
+          "Claude Code",
+          "Codex",
+          "DeepSeek Harness",
+          "Gemini CLI",
+          "OpenCode",
+          "Cursor Agent",
+          "Kiro",
+          "Pi"
+        ]
+      },
+      {
+        "key": "defaultTemplate",
+        "title": "Default handoff mode",
+        "description": "Prompt template used when handing off a conversation to another agent.",
+        "type": "string",
+        "default": "continue",
+        "enum": [
+          "continue",
+          "review",
+          "debug",
+          "plan"
+        ],
+        "enumLabels": [
+          "Continue Task",
+          "Code Review",
+          "Debug & Unblock",
+          "Plan Next Steps"
+        ]
+      },
+      {
+        "key": "includeTerminalOutput",
+        "title": "Include terminal output",
+        "description": "Attach recent lines from the source agent's terminal pane when available.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "terminalLines",
+        "title": "Terminal context lines",
+        "description": "Maximum number of recent terminal lines attached to a handoff brief.",
+        "type": "integer",
+        "default": 80,
+        "minimum": 10,
+        "maximum": 300
+      },
+      {
+        "key": "autoFocusLaunched",
+        "title": "Auto-focus launched agent",
+        "description": "Switch focus to the newly launched agent pane immediately after handoff.",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
