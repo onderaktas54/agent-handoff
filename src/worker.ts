@@ -1,23 +1,34 @@
 // Agent Handoff worker: gathers workspace/session context, launches target agents,
-// persists handoff history, and keeps the status bar & open panels in sync.
+// persists handoff history & custom note templates, and keeps the status bar & open panels in sync.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { agentLabel, buildHandoffPrompt, isAgentId, isTemplateId } from './handoff'
 import type {
   AgentId,
+  DeleteNoteTemplateInput,
+  DeleteNoteTemplateOutput,
   ExecuteHandoffInput,
   ExecuteHandoffOutput,
   HandoffRecord,
   HandoffSnapshot,
   LiveAgentInfo,
+  NoteTemplate,
   PastSessionInfo,
   PluginSettings,
+  PreviewHandoffOutput,
   ResumeSessionInput,
   ResumeSessionOutput,
+  SaveNoteTemplateInput,
+  SaveNoteTemplateOutput,
+  TerminalCaptureStatus,
   WorkspaceSummary
 } from './protocol'
 
 const HISTORY_KEY = 'handoff.history.v1'
+const NOTE_TEMPLATES_KEY = 'handoff.noteTemplates.v1'
 const MAX_HISTORY = 25
+const MAX_NOTE_TEMPLATES = 30
+const MAX_TEMPLATE_NAME_LEN = 80
+const MAX_TEMPLATE_BODY_LEN = 2000
 
 async function readSettings(orca: OrcaWorkerApi): Promise<PluginSettings> {
   const raw = await orca.settings.get()
@@ -59,7 +70,39 @@ async function saveHistory(orca: OrcaWorkerApi, history: HandoffRecord[]): Promi
   await orca.storage.set(HISTORY_KEY, history.slice(0, MAX_HISTORY))
 }
 
-async function resolveFocusedWorkspace(orca: OrcaWorkerApi): Promise<WorkspaceSummary | null> {
+async function readNoteTemplates(orca: OrcaWorkerApi): Promise<NoteTemplate[]> {
+  const value = await orca.storage.get(NOTE_TEMPLATES_KEY)
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(
+      (item): item is NoteTemplate =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as NoteTemplate).id === 'string' &&
+        typeof (item as NoteTemplate).name === 'string' &&
+        typeof (item as NoteTemplate).body === 'string'
+    )
+    .map((item) => ({
+      id: item.id,
+      name: item.name.trim(),
+      body: item.body.trim()
+    }))
+    .filter((item) => item.name.length > 0 && item.body.length > 0)
+    .slice(0, MAX_NOTE_TEMPLATES)
+}
+
+async function saveNoteTemplates(orca: OrcaWorkerApi, templates: NoteTemplate[]): Promise<void> {
+  await orca.storage.set(NOTE_TEMPLATES_KEY, templates.slice(0, MAX_NOTE_TEMPLATES))
+}
+
+type ResolvedWorkspace = {
+  summary: WorkspaceSummary
+  terminalCount: number
+}
+
+async function resolveFocusedWorkspaceWithMeta(
+  orca: OrcaWorkerApi
+): Promise<ResolvedWorkspace | null> {
   const ctx = await orca.host.call('workspace.readContext')
   if (!ctx?.workspaceId) return null
 
@@ -77,12 +120,20 @@ async function resolveFocusedWorkspace(orca: OrcaWorkerApi): Promise<WorkspaceSu
   }
 
   return {
-    id: ctx.workspaceId,
-    name: ctx.displayName || ctx.workspaceId,
-    branch: ctx.branch || '',
-    path,
-    kind
+    summary: {
+      id: ctx.workspaceId,
+      name: ctx.displayName || ctx.workspaceId,
+      branch: ctx.branch || '',
+      path,
+      kind
+    },
+    terminalCount: Array.isArray(ctx.terminals) ? ctx.terminals.length : 0
   }
+}
+
+async function resolveFocusedWorkspace(orca: OrcaWorkerApi): Promise<WorkspaceSummary | null> {
+  const resolved = await resolveFocusedWorkspaceWithMeta(orca)
+  return resolved ? resolved.summary : null
 }
 
 async function readLiveAgents(
@@ -135,16 +186,29 @@ async function readRecentSessions(
 }
 
 async function buildSnapshot(orca: OrcaWorkerApi): Promise<HandoffSnapshot> {
-  const [workspace, settings, history] = await Promise.all([
-    resolveFocusedWorkspace(orca),
+  const [resolved, settings, history, customNoteTemplates] = await Promise.all([
+    resolveFocusedWorkspaceWithMeta(orca),
     readSettings(orca),
-    readHistory(orca)
+    readHistory(orca),
+    readNoteTemplates(orca)
   ])
+  const workspace = resolved?.summary ?? null
   const [liveAgents, recentSessions] = await Promise.all([
     workspace ? readLiveAgents(orca, workspace.id) : Promise.resolve([]),
     workspace ? readRecentSessions(orca, workspace.id) : Promise.resolve([])
   ])
-  return { workspace, liveAgents, recentSessions, settings, history }
+  const hasLiveTerminals =
+    (resolved?.terminalCount ?? 0) > 0 || liveAgents.some((agent) => Boolean(agent.terminalId))
+
+  return {
+    workspace,
+    liveAgents,
+    recentSessions,
+    settings,
+    history,
+    customNoteTemplates,
+    hasLiveTerminals
+  }
 }
 
 async function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
@@ -171,57 +235,152 @@ async function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
   }
 }
 
-async function executeHandoff(
+async function resolveWorkspaceForInput(
+  orca: OrcaWorkerApi,
+  workspaceId: string
+): Promise<{ workspaceName: string; branch: string; workspacePath: string | null }> {
+  const focused = await resolveFocusedWorkspace(orca)
+  if (focused && focused.id === workspaceId) {
+    return {
+      workspaceName: focused.name,
+      branch: focused.branch,
+      workspacePath: focused.path
+    }
+  }
+  try {
+    const listed = await orca.host.call('workspace.list')
+    const match = listed.workspaces.find((ws) => ws.id === workspaceId)
+    if (match) {
+      return {
+        workspaceName: match.name || workspaceId,
+        branch: match.branch ?? '',
+        workspacePath: match.path
+      }
+    }
+  } catch {
+    // Fallback to raw workspaceId when workspace.list is unavailable.
+  }
+  return { workspaceName: workspaceId, branch: '', workspacePath: null }
+}
+
+async function prepareHandoffBrief(
   orca: OrcaWorkerApi,
   input: ExecuteHandoffInput
-): Promise<ExecuteHandoffOutput> {
-  const settings = await readSettings(orca)
-  const workspace = await resolveFocusedWorkspace(orca)
-  const workspaceName =
-    workspace && workspace.id === input.workspaceId ? workspace.name : input.workspaceId
-  const branch = workspace && workspace.id === input.workspaceId ? workspace.branch : ''
-  const workspacePath = workspace && workspace.id === input.workspaceId ? workspace.path : null
+): Promise<{
+  settings: PluginSettings
+  workspaceName: string
+  branch: string
+  workspacePath: string | null
+  prompt: string
+  attachedLines: number
+  terminalStatus: TerminalCaptureStatus
+}> {
+  const [settings, wsMeta] = await Promise.all([
+    readSettings(orca),
+    resolveWorkspaceForInput(orca, input.workspaceId)
+  ])
 
   const wantTerminal = input.includeTerminalOutput ?? settings.includeTerminalOutput
   let capturedLines: string[] = []
-  if (wantTerminal && input.sourceTerminalId) {
+  let terminalStatus: TerminalCaptureStatus
+
+  if (!wantTerminal) {
+    terminalStatus = 'disabled'
+  } else if (!input.sourceTerminalId) {
+    terminalStatus = 'no-source-terminal'
+  } else {
     try {
       const read = await orca.host.call('terminal.read', {
         terminalId: input.sourceTerminalId,
         maxLines: settings.terminalLines
       })
-      capturedLines = read.lines
+      capturedLines = Array.isArray(read?.lines) ? read.lines : []
+      terminalStatus = capturedLines.length > 0 ? 'attached' : 'empty'
     } catch {
-      // Source may be a structured chat or closed terminal; continue without terminal lines.
+      // Source may be a structured chat or closed terminal; fall back cleanly without terminal lines.
+      capturedLines = []
+      terminalStatus = 'unavailable'
     }
   }
 
-  const { prompt, attachedLines } = buildHandoffPrompt({
-    workspaceName,
-    branch,
-    workspacePath,
+  let built = buildHandoffPrompt({
+    workspaceName: wsMeta.workspaceName,
+    branch: wsMeta.branch,
+    workspacePath: wsMeta.workspacePath,
     sourceAgent: input.sourceAgent ?? null,
     sourceTitle: input.sourceTitle ?? null,
     sourceSessionId: input.sourceSessionId ?? null,
     targetAgent: input.targetAgent,
     template: input.template,
     instruction: input.instruction,
-    terminalLines: capturedLines
+    terminalLines: capturedLines,
+    terminalStatus
   })
+
+  // If terminal lines existed in raw output but stripped down to empty/whitespace, mark status as 'empty'
+  // and rebuild with the clean fallback note.
+  if (terminalStatus === 'attached' && built.attachedLines === 0) {
+    terminalStatus = 'empty'
+    built = buildHandoffPrompt({
+      workspaceName: wsMeta.workspaceName,
+      branch: wsMeta.branch,
+      workspacePath: wsMeta.workspacePath,
+      sourceAgent: input.sourceAgent ?? null,
+      sourceTitle: input.sourceTitle ?? null,
+      sourceSessionId: input.sourceSessionId ?? null,
+      targetAgent: input.targetAgent,
+      template: input.template,
+      instruction: input.instruction,
+      terminalLines: [],
+      terminalStatus
+    })
+  }
+
+  return {
+    settings,
+    workspaceName: wsMeta.workspaceName,
+    branch: wsMeta.branch,
+    workspacePath: wsMeta.workspacePath,
+    prompt: built.prompt,
+    attachedLines: built.attachedLines,
+    terminalStatus
+  }
+}
+
+async function previewHandoff(
+  orca: OrcaWorkerApi,
+  input: ExecuteHandoffInput
+): Promise<PreviewHandoffOutput> {
+  const prepared = await prepareHandoffBrief(orca, input)
+  return {
+    prompt: prepared.prompt,
+    attachedLines: prepared.attachedLines,
+    terminalStatus: prepared.terminalStatus,
+    charCount: prepared.prompt.length
+  }
+}
+
+async function executeHandoff(
+  orca: OrcaWorkerApi,
+  input: ExecuteHandoffInput
+): Promise<ExecuteHandoffOutput> {
+  const { settings, workspaceName, branch, prompt, attachedLines, terminalStatus } =
+    await prepareHandoffBrief(orca, input)
 
   const launched = await orca.host.call('agent.launch', {
     workspaceId: input.workspaceId,
     agent: input.targetAgent,
     prompt
   })
+  const launchedTerminalId = launched?.terminalId ?? ''
 
   let focused = false
-  if (settings.autoFocusLaunched && launched.terminalId) {
+  if (settings.autoFocusLaunched && launchedTerminalId) {
     try {
-      const res = await orca.host.call('terminal.focus', { terminalId: launched.terminalId })
-      focused = res.focused
+      const res = await orca.host.call('terminal.focus', { terminalId: launchedTerminalId })
+      focused = Boolean(res?.focused)
     } catch {
-      // Focusing is best-effort.
+      // Focusing is best-effort (e.g., headless/non-desktop client or no terminal pane).
     }
   }
 
@@ -238,7 +397,8 @@ async function executeHandoff(
     template: input.template,
     instruction: (input.instruction ?? '').trim(),
     attachedTerminalLines: attachedLines,
-    launchedTerminalId: launched.terminalId
+    terminalStatus,
+    launchedTerminalId
   }
 
   const history = [record, ...(await readHistory(orca))].slice(0, MAX_HISTORY)
@@ -258,9 +418,10 @@ async function executeHandoff(
 
   return {
     record,
-    terminalId: launched.terminalId,
+    terminalId: launchedTerminalId,
     focused,
-    promptPreview: prompt.slice(0, 400)
+    promptPreview: prompt.slice(0, 400),
+    terminalStatus
   }
 }
 
@@ -269,7 +430,50 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('handoff.snapshot', async () => buildSnapshot(orca))
 
+  orca.panels.handle('handoff.preview', async (input) => previewHandoff(orca, input))
+
   orca.panels.handle('handoff.execute', async (input) => executeHandoff(orca, input))
+
+  orca.panels.handle(
+    'handoff.saveNoteTemplate',
+    async (input: SaveNoteTemplateInput): Promise<SaveNoteTemplateOutput> => {
+      const name = (input?.name ?? '').trim().slice(0, MAX_TEMPLATE_NAME_LEN)
+      const body = (input?.body ?? '').trim().slice(0, MAX_TEMPLATE_BODY_LEN)
+      if (!name || !body) {
+        throw new Error('Note template requires both a name and instruction text.')
+      }
+      const existing = await readNoteTemplates(orca)
+      const targetId =
+        typeof input.id === 'string' && input.id.trim().length > 0
+          ? input.id.trim()
+          : `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      const saved: NoteTemplate = { id: targetId, name, body }
+      const next = [
+        saved,
+        ...existing.filter(
+          (item) => item.id !== targetId && item.name.toLowerCase() !== name.toLowerCase()
+        )
+      ].slice(0, MAX_NOTE_TEMPLATES)
+      await saveNoteTemplates(orca, next)
+      orca.panels.post('handoff.noteTemplatesUpdated', { templates: next })
+      return { template: saved, templates: next }
+    }
+  )
+
+  orca.panels.handle(
+    'handoff.deleteNoteTemplate',
+    async (input: DeleteNoteTemplateInput): Promise<DeleteNoteTemplateOutput> => {
+      const id = (input?.id ?? '').trim()
+      const existing = await readNoteTemplates(orca)
+      const next = existing.filter((item) => item.id !== id)
+      const deleted = next.length !== existing.length
+      if (deleted) {
+        await saveNoteTemplates(orca, next)
+        orca.panels.post('handoff.noteTemplatesUpdated', { templates: next })
+      }
+      return { deleted, templates: next }
+    }
+  )
 
   orca.panels.handle(
     'handoff.resume',
@@ -291,9 +495,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   )
 
-  orca.panels.handle('handoff.focus', async ({ terminalId }) =>
-    orca.host.call('terminal.focus', { terminalId })
-  )
+  orca.panels.handle('handoff.focus', async ({ terminalId }) => {
+    if (!terminalId || !terminalId.trim()) {
+      return { focused: false }
+    }
+    try {
+      const res = await orca.host.call('terminal.focus', { terminalId })
+      return { focused: Boolean(res?.focused) }
+    } catch {
+      return { focused: false }
+    }
+  })
 
   orca.panels.handle('handoff.clearHistory', async () => {
     await saveHistory(orca, [])

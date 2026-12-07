@@ -1,5 +1,10 @@
-// Pure handoff catalog, ANSI cleanup, and context-prompt formatting helpers.
-import type { AgentId, HandoffTemplateId } from './protocol'
+// Pure handoff catalog, ANSI cleanup, note templates, and context-prompt formatting helpers.
+import type {
+  AgentId,
+  HandoffTemplateId,
+  NoteTemplate,
+  TerminalCaptureStatus
+} from './protocol'
 
 export type AgentCatalogEntry = {
   id: AgentId
@@ -52,6 +57,51 @@ export const HANDOFF_TEMPLATES: readonly HandoffTemplateEntry[] = [
   }
 ] as const
 
+export const BUILTIN_NOTE_TEMPLATES: readonly NoteTemplate[] = [
+  {
+    id: 'builtin:finish-verify',
+    name: 'Finish & Verify Tests',
+    body: 'Complete the remaining changes, run the relevant test suite and linters, and report any failures or edge cases.',
+    builtIn: true
+  },
+  {
+    id: 'builtin:root-cause',
+    name: 'Root-Cause Fix',
+    body: 'Reproduce the failure, pinpoint the root cause without guessing, apply a minimal fix, and add a regression test.',
+    builtIn: true
+  },
+  {
+    id: 'builtin:diff-review',
+    name: 'Diff & Regression Review',
+    body: 'Inspect git diff carefully for bugs, edge cases, type issues, and unintended side effects. List findings by severity before editing.',
+    builtIn: true
+  },
+  {
+    id: 'builtin:summarize-next',
+    name: 'Summarize & Plan Next',
+    body: 'Summarize what has been completed so far, highlight open questions or blockers, and propose the next 3 concrete steps.',
+    builtIn: true
+  }
+] as const
+
+export function describeTerminalStatus(
+  status: TerminalCaptureStatus,
+  attachedLines: number
+): string {
+  switch (status) {
+    case 'attached':
+      return `Attached ${attachedLines} line${attachedLines === 1 ? '' : 's'} of recent terminal output.`
+    case 'disabled':
+      return 'Terminal output capture disabled; launched with workspace & session brief.'
+    case 'no-source-terminal':
+      return 'No live source terminal; used clean workspace & session brief fallback.'
+    case 'empty':
+      return 'Source terminal had no recent output; used workspace & session brief fallback.'
+    case 'unavailable':
+      return 'Source terminal was unavailable; used workspace & session brief fallback.'
+  }
+}
+
 const VALID_AGENT_IDS = new Set<string>(AGENT_CATALOG.map((entry) => entry.id))
 const VALID_TEMPLATE_IDS = new Set<string>(HANDOFF_TEMPLATES.map((entry) => entry.id))
 
@@ -102,6 +152,7 @@ export type BuildPromptInput = {
   template: HandoffTemplateId
   instruction?: string
   terminalLines?: readonly string[]
+  terminalStatus?: TerminalCaptureStatus
 }
 
 export function buildHandoffPrompt(input: BuildPromptInput): {
@@ -126,6 +177,31 @@ export function buildHandoffPrompt(input: BuildPromptInput): {
   }
   meta.push(`- Target agent: ${agentLabel(input.targetAgent)}`)
 
+  let attachedLines = 0
+  let excerpt = ''
+  if (input.terminalLines && input.terminalLines.length > 0) {
+    excerpt = cleanTerminalExcerpt(input.terminalLines)
+    if (excerpt.length > 0) {
+      attachedLines = excerpt.split('\n').length
+    }
+  }
+
+  if (attachedLines === 0 && input.terminalStatus) {
+    if (input.terminalStatus === 'no-source-terminal') {
+      meta.push(
+        '- Terminal context: None (workspace/session handoff without a live terminal)'
+      )
+    } else if (input.terminalStatus === 'unavailable') {
+      meta.push(
+        '- Terminal context: Unavailable (source terminal closed or unreadable; rely on workspace files)'
+      )
+    } else if (input.terminalStatus === 'empty') {
+      meta.push(
+        '- Terminal context: Empty (no recent output captured; rely on workspace files)'
+      )
+    }
+  }
+
   const sections: string[] = [
     '# Agent Handoff Brief',
     meta.join('\n'),
@@ -139,13 +215,8 @@ export function buildHandoffPrompt(input: BuildPromptInput): {
     sections.push('', '## User Instructions', trimmedInstruction)
   }
 
-  let attachedLines = 0
-  if (input.terminalLines && input.terminalLines.length > 0) {
-    const excerpt = cleanTerminalExcerpt(input.terminalLines)
-    if (excerpt.length > 0) {
-      attachedLines = excerpt.split('\n').length
-      sections.push('', '## Recent Source Output', '```text', excerpt, '```')
-    }
+  if (attachedLines > 0) {
+    sections.push('', '## Recent Source Output', '```text', excerpt, '```')
   }
 
   sections.push(

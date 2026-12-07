@@ -9,22 +9,52 @@ export default defineCheck({
       'workspace.readContext': null
     }
   },
+  noTerminalWorkspace: {
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-docs',
+        displayName: 'docs-site',
+        branch: 'feat/onboarding',
+        terminals: []
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-docs',
+            kind: 'folder',
+            name: 'docs-site',
+            path: '/workspaces/docs-site',
+            branch: 'feat/onboarding',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      },
+      'agents.list': {
+        agents: []
+      },
+      'agent.listSessions': {
+        sessions: [],
+        truncated: false
+      }
+    }
+  },
   activeWorkspace: {
     results: {
       'workspace.readContext': {
-        workspaceId: 'ws-blg',
-        displayName: 'BLG · Otomasyon',
-        branch: 'main',
+        workspaceId: 'ws-api',
+        displayName: 'acme-api',
+        branch: 'feat/auth-refresh',
         terminals: [{ id: 'term-dsh-1', title: 'DeepSeek Harness' }]
       },
       'workspace.list': {
         workspaces: [
           {
-            id: 'ws-blg',
+            id: 'ws-api',
             kind: 'worktree',
-            name: 'BLG · Otomasyon',
-            path: '/workspaces/blg',
-            branch: 'main',
+            name: 'acme-api',
+            path: '/workspaces/acme-api',
+            branch: 'feat/auth-refresh',
             hostId: 'local'
           }
         ],
@@ -34,7 +64,7 @@ export default defineCheck({
         agents: [
           {
             terminalId: 'term-dsh-1',
-            title: 'Ana Akış & Bot',
+            title: 'Token Refresh Flow',
             agent: 'dsh',
             state: 'done',
             stateStartedAt: NOW - 120_000,
@@ -43,7 +73,7 @@ export default defineCheck({
           },
           {
             terminalId: 'term-agy-1',
-            title: 'Provider Setup',
+            title: 'Middleware Refactor',
             agent: 'antigravity',
             state: 'working',
             stateStartedAt: NOW - 30_000,
@@ -55,12 +85,12 @@ export default defineCheck({
       'agent.listSessions': {
         sessions: [
           {
-            sessionId: 'sess-dsh-old',
-            agent: 'dsh',
-            title: 'OTP & Hız',
-            workspaceId: 'ws-blg',
+            sessionId: 'sess-claude-old',
+            agent: 'claude',
+            title: 'Rate Limiter Benchmarks',
+            workspaceId: 'ws-api',
             hostId: 'local',
-            branch: 'main',
+            branch: 'feat/auth-refresh',
             createdAt: NOW - 3_600_000,
             updatedAt: NOW - 1_800_000,
             messageCount: 24,
@@ -72,20 +102,28 @@ export default defineCheck({
       }
     },
     storage: {
+      'handoff.noteTemplates.v1': [
+        {
+          id: 'tpl_demo_1',
+          name: 'PR Readiness Check',
+          body: 'Run full test suite, verify types, and list any breaking changes before merging.'
+        }
+      ],
       'handoff.history.v1': [
         {
           id: 'ho_demo_1',
           createdAt: NOW - 600_000,
-          workspaceId: 'ws-blg',
-          workspaceName: 'BLG · Otomasyon',
-          branch: 'main',
+          workspaceId: 'ws-api',
+          workspaceName: 'acme-api',
+          branch: 'feat/auth-refresh',
           sourceAgent: 'dsh',
-          sourceTitle: 'Ana Akış & Bot',
+          sourceTitle: 'Token Refresh Flow',
           sourceSessionId: 'sess-dsh-1',
           targetAgent: 'antigravity',
           template: 'continue',
-          instruction: 'Inspect Cloudflare 403 on generateuserotp and test a fix.',
+          instruction: 'Verify refresh token rotation edge cases and add unit tests.',
           attachedTerminalLines: 45,
+          terminalStatus: 'attached',
           launchedTerminalId: 'term-agy-2'
         }
       ]

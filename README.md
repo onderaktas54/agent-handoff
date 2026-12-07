@@ -1,31 +1,132 @@
 # Agent Handoff for Orca
 
-Hand off conversations and workspace context between coding agents (**Antigravity**, **Claude Code**, **Codex**, **DeepSeek Harness**, **Gemini CLI**, **OpenCode**, **Cursor**, **Kiro**, and **Pi**) in one click.
+![Agent Handoff Cover](./cover.png)
+
+Hand off conversations, workspace state, and recent terminal context between coding agents in **Orca** in one click.
+
+Supports **9 coding agents**: **Antigravity (Gemini / Claude)**, **Claude Code**, **Codex**, **DeepSeek Harness**, **Gemini CLI**, **OpenCode**, **Cursor Agent**, **Kiro**, and **Pi**.
+
+---
 
 ## Features
 
-- **1-Click Agent Handoff Sidebar Panel:** Pick any active agent or recent session in the focused workspace, choose a target agent and handoff mode (*Continue Task*, *Code Review*, *Debug & Unblock*, *Plan Next Steps*), optionally add next instructions, and launch with a structured context brief.
-- **Automatic Terminal Context Capture:** Optionally captures and strips ANSI escape codes from the source agent's recent terminal output before passing it to the target agent.
-- **Quick Handoff Command & Status Bar (`Mod+Shift+H`):** Trigger a handoff straight from the status bar or command palette using your preferred default target agent.
-- **Session Browser & Resume:** View active agents and past sessions for the focused workspace, select any session as a handoff source, or resume a previous session directly.
-- **Persistent Handoff History:** Re-use past handoff prompts or jump back to launched agent panes.
+- **1-Click Agent Handoff Sidebar Panel** — Choose any live agent, past session, or workspace-only context; select a target agent and handoff mode (*Continue Task*, *Code Review*, *Debug & Unblock*, *Plan Next Steps*); and launch with a structured Markdown brief.
+- **Live Prompt Preview** — Expand **Preview Handoff Brief** before launching to inspect the exact Markdown prompt, character count, and terminal capture status (including real captured terminal lines via `Refresh Preview`).
+- **Quick & Custom Note Templates** — Apply built-in instruction presets (*Finish & Verify Tests*, *Root-Cause Fix*, *Diff & Regression Review*, *Summarize & Plan Next*) or save, reuse, and delete your own custom handoff note templates in plugin storage.
+- **Automatic Terminal Capture with Clean Fallback** — Reads recent lines from the source agent's terminal and strips CSI/OSC ANSI escape sequences and carriage-return overwrites. When no live terminal exists (structured chat, past session, workspace-only handoff, or closed terminal), it falls back cleanly to a workspace/session brief without failing.
+- **Quick Handoff Command & Live Status Bar (`Mod+Shift+H`)** — Trigger a one-step handoff to your default target agent from the status bar item or command palette, plus `Resume Latest Agent Session`.
+- **Sessions Browser & Persistent Handoff History** — Monitor running agents, browse recent sessions in the focused workspace, resume stopped sessions directly, or re-run and focus past handoffs.
+
+---
+
+## Installation
+
+### From GitHub (Orca CLI)
+
+```bash
+orca plugin install https://github.com/OnderAktas/agent-handoff
+```
+
+Because Agent Handoff runs a `trusted-worker` to read workspace context and launch agents, Orca will display its requested capabilities and ask for explicit approval before enabling it:
+
+```bash
+orca plugin enable OnderAktas.agent-handoff --approve
+```
+
+### Local Development Load
+
+```bash
+git clone https://github.com/OnderAktas/agent-handoff.git
+cd agent-handoff
+orca plugin dev load .
+```
+
+After reviewing the requested permissions and fingerprint shown by Orca, approve when ready:
+
+```bash
+orca plugin dev load . --approve
+```
+
+---
+
+## Usage
+
+### Sidebar Panel (`Agent Handoff`)
+
+1. Focus any workspace in Orca and open **Agent Handoff** in the right sidebar (`orca plugin open local.agent-handoff`).
+2. **Handoff tab**:
+   - **From conversation**: Keep `Auto (active agent in workspace)`, pick a specific live agent or past session, or choose `Workspace context only`.
+   - **Hand off to agent**: Pick any of the 9 supported target agents.
+   - **Handoff mode**: Choose `Continue Task`, `Code Review`, `Debug & Unblock`, or `Plan Next Steps`.
+   - **Quick note template / Next instruction**: Optionally insert a built-in preset or custom saved template, edit your instruction (`Ctrl/Cmd+Enter` submits), or expand **Custom Note Templates** to save reusable notes.
+   - **Attach recent terminal output**: Toggle terminal log capture on or off. If no terminal is available, a clean workspace/session brief is sent automatically.
+   - **Preview Handoff Brief**: Expand to inspect the generated Markdown prompt before launching.
+   - Click **Hand Off to \<Agent\>** to launch and focus the target agent.
+3. **Sessions tab**:
+   - View **Active Agents** (status badge, relative time, `Hand Off From Here`, `Focus`) and **Recent Sessions** (`Hand Off`, `Resume` / `Open`).
+4. **History tab**:
+   - Review up to 25 recent handoffs, click **Reuse** to preload the form, **Focus** to jump to the launched pane, or **Clear** to reset history.
+
+### Commands & Keybindings
+
+| Command | Shortcut | Description |
+| --- | --- | --- |
+| `Agent Handoff: Quick Handoff to Default Agent` | `Mod+Shift+H` | Picks the active non-target agent (or recent session / workspace fallback) and launches your default target agent. |
+| `Agent Handoff: Resume Latest Agent Session` | — | Resumes the newest stopped (or latest) session for the focused workspace. |
+
+---
 
 ## Settings
 
 Configure defaults under **Settings → Plugins → Agent Handoff**:
 
-- **Default target agent** (default: `antigravity`)
-- **Default handoff mode** (default: `continue`)
-- **Include terminal output** (default: `true`)
-- **Terminal context lines** (default: `80`)
-- **Auto-focus launched agent** (default: `true`)
+| Setting | Key | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| **Default target agent** | `defaultTargetAgent` | `enum` | `antigravity` | Agent launched by Quick Handoff and pre-selected in the sidebar (`antigravity`, `claude`, `codex`, `dsh`, `gemini`, `opencode`, `cursor`, `kiro`, `pi`). |
+| **Default handoff mode** | `defaultTemplate` | `enum` | `continue` | Default handoff directive (`continue`, `review`, `debug`, `plan`). |
+| **Include terminal output** | `includeTerminalOutput` | `boolean` | `true` | Attach recent ANSI-cleaned lines from the source agent's terminal when available. |
+| **Terminal context lines** | `terminalLines` | `integer` (`10–300`) | `80` | Maximum number of recent terminal lines attached to a handoff brief. |
+| **Auto-focus launched agent** | `autoFocusLaunched` | `boolean` | `true` | Immediately focus the newly launched or resumed agent pane. |
 
-## Development
+---
+
+## Permissions & Capabilities
+
+Agent Handoff uses Orca's `trusted-worker` profile and declares only the capabilities required for its workflow:
+
+- `workspace:read` / `workspace:write` — Read focused workspace metadata/terminals and focus launched agent panes.
+- `agent:read` / `agent:launch` — Observe agent status updates, launch target agents with a brief, and resume past sessions.
+- `terminal:read` — Read recent lines from a source terminal when terminal capture is enabled.
+- `history:read` — List past agent sessions in the focused workspace for handoff or resume.
+- `notifications:show` — Show a desktop notification when a handoff completes.
+- `storage:own` / `settings:own` — Persist handoff history, custom note templates, and plugin settings locally.
+
+---
+
+## Development & Verification
+
+Requires Orca `>=1.4.259`.
 
 ```bash
 orca plugin types .
+orca plugin validate . --json
 orca plugin test . --json
 orca plugin check . --json
-orca plugin validate . --json
-orca plugin dev load . --json
+orca plugin inspect . --json
 ```
+
+### Project Layout
+
+- [`orca-plugin.json`](./orca-plugin.json) — Manifest, contributions, settings schema, capabilities, and marketplace assets (`icon.png`, `cover.png`).
+- [`src/protocol.ts`](./src/protocol.ts) — Shared TypeScript types and panel ↔ worker RPC contract.
+- [`src/handoff.ts`](./src/handoff.ts) — Agent catalog, handoff modes, built-in note templates, ANSI stripping, and prompt formatter.
+- [`src/worker.ts`](./src/worker.ts) — Background worker handling snapshots, prompt preview, handoff execution, terminal fallback, custom templates, session resume, commands, and status bar updates.
+- [`src/panel.tsx`](./src/panel.tsx) — Native Orca declarative components sidebar UI.
+- [`src/panel.check.ts`](./src/panel.check.ts) — Panel render scenarios (`noWorkspace`, `noTerminalWorkspace`, `activeWorkspace`).
+- [`src/worker.test.ts`](./src/worker.test.ts) & [`src/panel.test.tsx`](./src/panel.test.tsx) — Unit and integration test suite.
+
+---
+
+## License
+
+[MIT](./LICENSE) © 2026 Onder Aktas

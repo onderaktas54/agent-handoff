@@ -5,9 +5,12 @@ import {
   Button,
   Callout,
   Card,
+  CodeView,
+  Collapsible,
   EmptyState,
   Heading,
   IconButton,
+  Input,
   List,
   ListItem,
   on,
@@ -28,14 +31,26 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import { AGENT_CATALOG, agentLabel, HANDOFF_TEMPLATES, isAgentId, isTemplateId } from './handoff'
+import {
+  AGENT_CATALOG,
+  agentLabel,
+  buildHandoffPrompt,
+  BUILTIN_NOTE_TEMPLATES,
+  describeTerminalStatus,
+  HANDOFF_TEMPLATES,
+  isAgentId,
+  isTemplateId
+} from './handoff'
 import type {
   AgentId,
   HandoffRecord,
   HandoffSnapshot,
   HandoffTemplateId,
   LiveAgentInfo,
-  PastSessionInfo
+  NoteTemplate,
+  PastSessionInfo,
+  PreviewHandoffOutput,
+  TerminalCaptureStatus
 } from './protocol'
 
 type FeedbackBanner = {
@@ -66,6 +81,16 @@ const template = atom<HandoffTemplateId>('template', 'continue', { persist: 'plu
 const instruction = atom('instruction', '', { persist: 'workspace' })
 const includeTerminalOutput = atom('includeTerminalOutput', true, { persist: 'plugin' })
 const settingsHydrated = atom(false)
+
+const newTemplateName = atom<string>('')
+const savingTemplate = atom<boolean>(false)
+const templateNotice = atom<{ tone: Tone; text: string } | null>(null)
+
+const previewOpen = atom<boolean>(false)
+const previewLoading = atom<boolean>(false)
+const previewResult = atom<PreviewHandoffOutput | null>(null)
+const previewSignature = atom<string>('')
+const previewError = atom<string | null>(null)
 
 function stateTone(state: LiveAgentInfo['state']): Tone {
   switch (state) {
@@ -175,6 +200,113 @@ async function refreshSnapshot(): Promise<void> {
   }
 }
 
+function buildFormSignature(
+  data: HandoffSnapshot,
+  source: SourceSelection | null,
+  target: AgentId,
+  tpl: HandoffTemplateId,
+  note: string,
+  attachTerm: boolean
+): string {
+  return JSON.stringify({
+    w: data.workspace?.id ?? '',
+    s: source?.key ?? 'workspace',
+    sa: source?.agent ?? null,
+    st: source?.title ?? null,
+    ss: source?.sessionId ?? null,
+    stm: source?.terminalId ?? null,
+    t: target,
+    m: tpl,
+    i: note.trim(),
+    a: attachTerm
+  })
+}
+
+async function fetchPromptPreview(): Promise<void> {
+  const data = read(snapshot)
+  if (!data?.workspace) return
+
+  const target = read(targetAgent)
+  const tpl = read(template)
+  const note = read(instruction)
+  const attachTerm = read(includeTerminalOutput)
+  const source = resolveSource(data, read(selectedSourceKey), target)
+  const sig = buildFormSignature(data, source, target, tpl, note, attachTerm)
+
+  set(previewLoading, true)
+  set(previewError, null)
+  try {
+    const res = await plugin.request('handoff.preview', {
+      workspaceId: data.workspace.id,
+      sourceAgent: source?.agent ?? null,
+      sourceTitle: source?.title ?? null,
+      sourceSessionId: source?.sessionId ?? null,
+      sourceTerminalId: source?.terminalId ?? null,
+      targetAgent: target,
+      template: tpl,
+      instruction: note,
+      includeTerminalOutput: attachTerm
+    })
+    set(previewResult, res)
+    set(previewSignature, sig)
+  } catch (err) {
+    set(previewError, err instanceof Error ? err.message : 'Could not load terminal preview.')
+  } finally {
+    set(previewLoading, false)
+  }
+}
+
+async function saveCustomNoteTemplate(): Promise<void> {
+  const name = read(newTemplateName).trim()
+  const body = read(instruction).trim()
+  if (!name || !body || read(savingTemplate)) return
+
+  set(savingTemplate, true)
+  set(templateNotice, null)
+  try {
+    const res = await plugin.request('handoff.saveNoteTemplate', { name, body })
+    const current = read(snapshot)
+    if (current) {
+      set(snapshot, { ...current, customNoteTemplates: res.templates })
+    }
+    set(newTemplateName, '')
+    set(templateNotice, { tone: 'success', text: `Saved template "${res.template.name}".` })
+  } catch (err) {
+    set(templateNotice, {
+      tone: 'danger',
+      text: err instanceof Error ? err.message : 'Could not save template.'
+    })
+  } finally {
+    set(savingTemplate, false)
+  }
+}
+
+async function deleteCustomNoteTemplate(id: string): Promise<void> {
+  set(templateNotice, null)
+  try {
+    const res = await plugin.request('handoff.deleteNoteTemplate', { id })
+    const current = read(snapshot)
+    if (current) {
+      set(snapshot, { ...current, customNoteTemplates: res.templates })
+    }
+    if (res.deleted) {
+      set(templateNotice, { tone: 'neutral', text: 'Template removed.' })
+    }
+  } catch (err) {
+    set(templateNotice, {
+      tone: 'danger',
+      text: err instanceof Error ? err.message : 'Could not delete template.'
+    })
+  }
+}
+
+function applyNoteTemplate(allTemplates: readonly NoteTemplate[], templateId: string): void {
+  const match = allTemplates.find((item) => item.id === templateId)
+  if (!match) return
+  set(instruction, match.body)
+  set(templateNotice, { tone: 'accent', text: `Applied "${match.name}".` })
+}
+
 async function runHandoff(): Promise<void> {
   const data = read(snapshot)
   if (!data?.workspace || read(submitting)) return
@@ -197,14 +329,16 @@ async function runHandoff(): Promise<void> {
       includeTerminalOutput: read(includeTerminalOutput)
     })
     set(instruction, '')
+    set(previewResult, null)
+    set(previewSignature, '')
     set(feedback, {
       tone: 'success',
       title: `Handed off to ${agentLabel(target)}`,
-      detail:
-        result.record.attachedTerminalLines > 0
-          ? `Launched with ${result.record.attachedTerminalLines} lines of captured context.`
-          : 'Launched with workspace & session brief.',
-      terminalId: result.terminalId
+      detail: describeTerminalStatus(
+        result.terminalStatus ?? (result.record.attachedTerminalLines > 0 ? 'attached' : 'no-source-terminal'),
+        result.record.attachedTerminalLines
+      ),
+      terminalId: result.terminalId || undefined
     })
     await refreshSnapshot()
   } catch (err) {
@@ -249,7 +383,14 @@ async function resumeSession(session: PastSessionInfo): Promise<void> {
 
 async function focusTerminal(terminalId: string): Promise<void> {
   try {
-    await plugin.request('handoff.focus', { terminalId })
+    const res = await plugin.request('handoff.focus', { terminalId })
+    if (!res.focused) {
+      set(feedback, {
+        tone: 'warning',
+        title: 'Could not focus pane',
+        detail: 'The target terminal pane is no longer open or focus is unavailable.'
+      })
+    }
   } catch (err) {
     set(feedback, {
       tone: 'warning',
@@ -291,6 +432,12 @@ export function setup(ctx: PanelContext): void {
         set(snapshot, { ...current, history })
       }
     }),
+    plugin.on('handoff.noteTemplatesUpdated', ({ templates }) => {
+      const current = read(snapshot)
+      if (current) {
+        set(snapshot, { ...current, customNoteTemplates: templates })
+      }
+    }),
     plugin.on('handoff.refresh', () => {
       void refreshSnapshot()
     }),
@@ -304,6 +451,35 @@ export function setup(ctx: PanelContext): void {
   void refreshSnapshot()
 }
 
+function previewTone(status: TerminalCaptureStatus): Tone {
+  switch (status) {
+    case 'attached':
+      return 'success'
+    case 'disabled':
+      return 'neutral'
+    case 'no-source-terminal':
+    case 'empty':
+      return 'accent'
+    case 'unavailable':
+      return 'warning'
+  }
+}
+
+function previewStatusLabel(status: TerminalCaptureStatus, lines: number): string {
+  switch (status) {
+    case 'attached':
+      return `${lines} terminal lines`
+    case 'disabled':
+      return 'Terminal output off'
+    case 'no-source-terminal':
+      return 'Workspace fallback (no terminal)'
+    case 'empty':
+      return 'Terminal empty (fallback)'
+    case 'unavailable':
+      return 'Terminal unavailable (fallback)'
+  }
+}
+
 function HandoffForm({ data }: { data: HandoffSnapshot }) {
   const target = read(targetAgent)
   const tpl = read(template)
@@ -312,6 +488,16 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
   const attachTerm = read(includeTerminalOutput)
   const busy = read(submitting)
   const banner = read(feedback)
+
+  const tplName = read(newTemplateName)
+  const isSavingTpl = read(savingTemplate)
+  const tplMsg = read(templateNotice)
+
+  const isPreviewOpen = read(previewOpen)
+  const isPreviewLoading = read(previewLoading)
+  const fetchedPreview = read(previewResult)
+  const fetchedSig = read(previewSignature)
+  const prevErr = read(previewError)
 
   const { options: srcOptions } = sourceOptions(data)
   const effectiveSource = resolveSource(data, sourceKey, target)
@@ -323,6 +509,49 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
     value: entry.id,
     label: entry.label
   }))
+
+  const customTemplates = data.customNoteTemplates ?? []
+  const allNoteTemplates: NoteTemplate[] = [...customTemplates, ...BUILTIN_NOTE_TEMPLATES]
+  const noteTemplateOptions = [
+    ...customTemplates.map((item) => ({
+      value: item.id,
+      label: `[Custom] ${item.name}`
+    })),
+    ...BUILTIN_NOTE_TEMPLATES.map((item) => ({
+      value: item.id,
+      label: `[Preset] ${item.name}`
+    }))
+  ]
+
+  const currentSig = buildFormSignature(data, effectiveSource, target, tpl, note, attachTerm)
+  const hasFreshWorkerPreview = fetchedPreview !== null && fetchedSig === currentSig
+
+  const localTerminalStatus: TerminalCaptureStatus = !attachTerm
+    ? 'disabled'
+    : effectiveSource?.terminalId
+      ? 'attached'
+      : 'no-source-terminal'
+
+  const localBuilt = buildHandoffPrompt({
+    workspaceName: data.workspace?.name ?? 'Workspace',
+    branch: data.workspace?.branch ?? '',
+    workspacePath: data.workspace?.path ?? null,
+    sourceAgent: effectiveSource?.agent ?? null,
+    sourceTitle: effectiveSource?.title ?? null,
+    sourceSessionId: effectiveSource?.sessionId ?? null,
+    targetAgent: target,
+    template: tpl,
+    instruction: note,
+    terminalLines: [],
+    terminalStatus:
+      localTerminalStatus === 'attached' ? undefined : localTerminalStatus
+  })
+
+  const previewPrompt = hasFreshWorkerPreview ? fetchedPreview.prompt : localBuilt.prompt
+  const previewStatus = hasFreshWorkerPreview ? fetchedPreview.terminalStatus : localTerminalStatus
+  const previewAttachedLines = hasFreshWorkerPreview ? fetchedPreview.attachedLines : 0
+  const needsLiveTerminalFetch =
+    !hasFreshWorkerPreview && attachTerm && Boolean(effectiveSource?.terminalId)
 
   return (
     <Stack gap="md">
@@ -346,7 +575,10 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
         </Callout>
       ) : null}
 
-      <Card title="Transfer Context" description="Launch another agent with a structured brief from this workspace.">
+      <Card
+        title="Transfer Context"
+        description="Launch another agent with a structured brief from this workspace."
+      >
         <Stack gap="sm">
           <Select
             label="From conversation"
@@ -373,16 +605,31 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
             }}
           />
 
+          <Select
+            label="Quick note template"
+            placeholder="Insert a note template…"
+            options={noteTemplateOptions}
+            onChange={(value) => {
+              if (value) applyNoteTemplate(allNoteTemplates, value)
+            }}
+          />
+
           <Textarea
             label="Next instruction (optional)"
             value={note}
             rows={4}
-            placeholder="e.g. Take over the Cloudflare 403 debug, inspect recent diffs, and test a fix..."
+            placeholder="e.g. Take over the API debug, inspect recent diffs, and verify a fix..."
             onChange={(value) => set(instruction, value)}
             onSubmit={() => {
               void runHandoff()
             }}
           />
+
+          {tplMsg ? (
+            <Text tone={tplMsg.tone} size="xs">
+              {tplMsg.text}
+            </Text>
+          ) : null}
 
           <Switch
             label="Attach recent terminal output"
@@ -394,11 +641,14 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
             <Text muted size="xs">
               Source: {agentLabel(effectiveSource.agent)}
               {effectiveSource.title ? ` — ${effectiveSource.title}` : ''}
-              {effectiveSource.terminalId ? ' (terminal capture ready)' : ''}
+              {effectiveSource.terminalId
+                ? ' (terminal capture ready)'
+                : ' (no live terminal — workspace & session brief fallback)'}
             </Text>
           ) : (
             <Text muted size="xs">
-              Will brief {agentLabel(target)} on {data.workspace?.name ?? 'current workspace'}.
+              Workspace-only handoff — will brief {agentLabel(target)} on{' '}
+              {data.workspace?.name ?? 'current workspace'} (no terminal required).
             </Text>
           )}
 
@@ -412,6 +662,136 @@ function HandoffForm({ data }: { data: HandoffSnapshot }) {
           </Button>
         </Stack>
       </Card>
+
+      <Collapsible
+        title="Preview Handoff Brief"
+        description={`${previewPrompt.length} chars · ${previewStatusLabel(previewStatus, previewAttachedLines)}`}
+        open={isPreviewOpen}
+        onChange={(open) => {
+          set(previewOpen, open)
+          if (open && !hasFreshWorkerPreview) {
+            void fetchPromptPreview()
+          }
+        }}
+      >
+        <Stack gap="sm">
+          <Row justify="between" align="center" wrap>
+            <Row gap="xs" align="center" wrap>
+              <Badge tone={previewTone(previewStatus)}>
+                {needsLiveTerminalFetch
+                  ? 'Terminal preview pending'
+                  : previewStatusLabel(previewStatus, previewAttachedLines)}
+              </Badge>
+              <Text muted size="xs">
+                {previewPrompt.length} chars
+              </Text>
+            </Row>
+            <Button
+              size="xs"
+              variant="outline"
+              icon="refresh"
+              disabled={isPreviewLoading}
+              onPress={() => {
+                void fetchPromptPreview()
+              }}
+            >
+              {isPreviewLoading ? 'Loading…' : 'Refresh Preview'}
+            </Button>
+          </Row>
+
+          {prevErr ? (
+            <Callout tone="warning" title="Preview fallback">
+              <Text size="xs">{prevErr}</Text>
+            </Callout>
+          ) : null}
+
+          <CodeView
+            code={previewPrompt}
+            language="markdown"
+            label="Handoff prompt preview"
+            wrap
+            maxHeight="md"
+          />
+        </Stack>
+      </Collapsible>
+
+      <Collapsible
+        title="Custom Note Templates"
+        description={
+          customTemplates.length > 0
+            ? `${customTemplates.length} saved custom template${customTemplates.length === 1 ? '' : 's'}`
+            : 'Save reusable handoff instructions'
+        }
+      >
+        <Stack gap="sm">
+          <Input
+            label="Template name"
+            value={tplName}
+            maxLength={80}
+            placeholder="e.g. Security audit checklist"
+            onChange={(value) => set(newTemplateName, value)}
+            onSubmit={() => {
+              void saveCustomNoteTemplate()
+            }}
+          />
+          <Row gap="xs" align="center" wrap>
+            <Button
+              size="xs"
+              variant="outline"
+              icon="add"
+              disabled={isSavingTpl || !tplName.trim() || !note.trim()}
+              onPress={() => {
+                void saveCustomNoteTemplate()
+              }}
+            >
+              {isSavingTpl ? 'Saving…' : 'Save Current Note'}
+            </Button>
+            {!note.trim() ? (
+              <Text muted size="xs">
+                Type an instruction above first.
+              </Text>
+            ) : null}
+          </Row>
+
+          {customTemplates.length > 0 ? (
+            <List label="Saved note templates">
+              {customTemplates.map((item) => (
+                <ListItem
+                  key={item.id}
+                  icon="file-text"
+                  title={item.name}
+                  description={item.body.slice(0, 90)}
+                >
+                  <Row gap="xs" wrap>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon="check"
+                      onPress={() => applyNoteTemplate(allNoteTemplates, item.id)}
+                    >
+                      Apply
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      tone="danger"
+                      icon="delete"
+                      onPress={() => deleteCustomNoteTemplate(item.id)}
+                    >
+                      Delete
+                    </Button>
+                  </Row>
+                </ListItem>
+              ))}
+            </List>
+          ) : (
+            <Text muted size="xs">
+              No custom templates saved yet. Built-in presets are always available in Quick note
+              template.
+            </Text>
+          )}
+        </Stack>
+      </Collapsible>
     </Stack>
   )
 }

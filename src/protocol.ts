@@ -12,6 +12,20 @@ export type AgentId =
 
 export type HandoffTemplateId = 'continue' | 'review' | 'debug' | 'plan'
 
+export type TerminalCaptureStatus =
+  | 'attached'
+  | 'disabled'
+  | 'no-source-terminal'
+  | 'empty'
+  | 'unavailable'
+
+export type NoteTemplate = {
+  id: string
+  name: string
+  body: string
+  builtIn?: boolean
+}
+
 export type WorkspaceSummary = {
   id: string
   name: string
@@ -63,6 +77,7 @@ export type HandoffRecord = {
   template: HandoffTemplateId
   instruction: string
   attachedTerminalLines: number
+  terminalStatus?: TerminalCaptureStatus
   launchedTerminalId: string
 }
 
@@ -72,6 +87,8 @@ export type HandoffSnapshot = {
   recentSessions: PastSessionInfo[]
   settings: PluginSettings
   history: HandoffRecord[]
+  customNoteTemplates: NoteTemplate[]
+  hasLiveTerminals: boolean
 }
 
 export type ExecuteHandoffInput = {
@@ -86,11 +103,39 @@ export type ExecuteHandoffInput = {
   includeTerminalOutput?: boolean
 }
 
+export type PreviewHandoffOutput = {
+  prompt: string
+  attachedLines: number
+  terminalStatus: TerminalCaptureStatus
+  charCount: number
+}
+
 export type ExecuteHandoffOutput = {
   record: HandoffRecord
   terminalId: string
   focused: boolean
   promptPreview: string
+  terminalStatus: TerminalCaptureStatus
+}
+
+export type SaveNoteTemplateInput = {
+  id?: string
+  name: string
+  body: string
+}
+
+export type SaveNoteTemplateOutput = {
+  template: NoteTemplate
+  templates: NoteTemplate[]
+}
+
+export type DeleteNoteTemplateInput = {
+  id: string
+}
+
+export type DeleteNoteTemplateOutput = {
+  deleted: boolean
+  templates: NoteTemplate[]
 }
 
 export type ResumeSessionInput = {
@@ -107,13 +152,20 @@ export type ResumeSessionOutput = {
 declare module 'orca' {
   interface PluginRequests {
     'handoff.snapshot': { output: HandoffSnapshot }
+    'handoff.preview': { input: ExecuteHandoffInput; output: PreviewHandoffOutput }
     'handoff.execute': { input: ExecuteHandoffInput; output: ExecuteHandoffOutput }
     'handoff.resume': { input: ResumeSessionInput; output: ResumeSessionOutput }
     'handoff.focus': { input: { terminalId: string }; output: { focused: boolean } }
     'handoff.clearHistory': { output: { ok: true } }
+    'handoff.saveNoteTemplate': { input: SaveNoteTemplateInput; output: SaveNoteTemplateOutput }
+    'handoff.deleteNoteTemplate': {
+      input: DeleteNoteTemplateInput
+      output: DeleteNoteTemplateOutput
+    }
   }
   interface PluginPanelEvents {
     'handoff.updated': { history: HandoffRecord[] }
+    'handoff.noteTemplatesUpdated': { templates: NoteTemplate[] }
     'handoff.refresh': { reason: 'workspace' | 'agent' | 'settings' }
   }
 }
