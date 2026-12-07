@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-handoff",
   "name": "Agent Handoff",
-  "version": "0.3.2",
-  "description": "Switch between Antigravity, Codex, and DeepSeek mid-chat inside Orca with automatic context handoff, plus a 1-click sidebar panel and unified chat tab.",
+  "version": "0.3.3",
+  "description": "T3-style unified multi-agent chat tab and 1-click context handoff between coding agents (Antigravity, Claude, Codex, DeepSeek Harness, Gemini, OpenCode, and more) using Orca's official plugin APIs.",
   "icon": "icon.png",
   "cover": {
     "path": "cover.png",
